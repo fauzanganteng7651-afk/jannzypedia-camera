@@ -4,67 +4,80 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Jannzypedia Camera</title>
+<title>Jannzypedia Camera V2</title>
+
 <style>
 *{box-sizing:border-box}
 body{
- margin:0;background:#080808;color:white;
- font-family:Arial;text-align:center
+ margin:0;background:#08080d;color:white;
+ font-family:Arial,sans-serif;text-align:center
 }
-header{padding:16px;font-size:22px;font-weight:bold}
-#screen{
- width:100%;max-width:600px;
+header{
+ padding:17px;font-size:22px;font-weight:bold;
+ background:#11111c
+}
+#stage{
+ width:100%;max-width:550px;
  margin:auto;position:relative;
 }
 canvas{
  width:100%;display:block;
- background:#171717;border-radius:15px;
+ background:#151520;
 }
-.controls{padding:15px}
-button{
- border:0;border-radius:25px;
- padding:12px 17px;margin:5px;
- background:#292929;color:white;
- font-size:14px
-}
-button:active{background:#8b42ff}
 #effect{
- font-size:24px;font-weight:bold;
- margin:12px
+ position:absolute;top:15px;left:0;
+ width:100%;font-size:20px;font-weight:bold;
+ text-shadow:0 2px 8px black;
+ pointer-events:none
 }
-#status{color:#aaa;font-size:13px}
-.recording{color:#ff4444}
+#status{padding:12px;color:#bbb;font-size:13px}
+.controls{padding:12px}
+button{
+ border:1px solid #444;
+ background:#20202c;color:white;
+ border-radius:25px;padding:12px 15px;
+ margin:4px;font-size:14px
+}
+button:active{background:#713cff}
+#record.active{background:#bd263e}
+small{color:#aaa}
 </style>
 </head>
+
 <body>
 
-<header>📸 JANNZYPEDIA CAMERA</header>
+<header>📸 JANNZYPEDIA CAMERA V2</header>
 
-<div id="screen">
-<canvas id="canvas" width="720" height="960"></canvas>
+<div id="stage">
+ <canvas id="canvas" width="720" height="960"></canvas>
+ <div id="effect">✨ AI GESTURE CAMERA</div>
 </div>
 
-<div id="effect">✨ Gesture Camera</div>
-<div id="status">Tekan Mulai Kamera</div>
+<div id="status">Tekan mulai kamera</div>
 
 <div class="controls">
-<button onclick="startCamera()">📷 Mulai Kamera</button>
-<button onclick="switchCamera()">🔄 Balik Kamera</button>
-<br>
-<button onclick="setZoom(.5)">0.5x</button>
-<button onclick="setZoom(1)">1x</button>
-<button onclick="setZoom(2)">2x</button>
-<br>
-<button onclick="takePhoto()">📸 Foto</button>
-<button onclick="recordVideo()" id="record">🔴 Rekam</button>
+ <button onclick="startCamera()">📷 MULAI KAMERA</button>
+ <button onclick="switchCamera()">🔄 BALIK KAMERA</button>
+ <br>
+ <button onclick="setZoom(.5)">0.5x</button>
+ <button onclick="setZoom(1)">1x</button>
+ <button onclick="setZoom(2)">2x</button>
+ <br>
+ <button onclick="takePhoto()">📸 FOTO</button>
+ <button id="record" onclick="recordVideo()">🔴 REKAM</button>
 </div>
+
+<small>By Jannzypedia.id</small>
 
 <video id="video" autoplay playsinline muted
 style="display:none"></video>
 
 <script type="module">
+
 import {
- FilesetResolver,HandLandmarker
+ FilesetResolver,
+ HandLandmarker,
+ PoseLandmarker
 } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14";
 
 const video=document.getElementById("video");
@@ -72,56 +85,116 @@ const canvas=document.getElementById("canvas");
 const ctx=canvas.getContext("2d");
 const status=document.getElementById("status");
 const effect=document.getElementById("effect");
+const recordButton=document.getElementById("record");
 
-let landmarker=null;
+let handAI=null;
+let poseAI=null;
 let stream=null;
 let facing="user";
 let recorder=null;
-let chunks=[];
 let recording=false;
-let lastEffect=0;
-let currentZoom=1;
 let particles=[];
+let currentGesture="";
+let lastTrigger=0;
+let frameBusy=false;
+let lastVideoTime=-1;
+
+const W=720;
 
 async function loadAI(){
- status.innerText="Memuat AI Hand Tracking...";
+ status.innerText="Memuat AI Hand Tracking dan Body Tracking...";
+
  const vision=await FilesetResolver.forVisionTasks(
  "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm"
  );
- landmarker=await HandLandmarker.createFromOptions(
- vision,{
-  baseOptions:{
-   modelAssetPath:
-   "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task",
-   delegate:"GPU"
-  },
-  runningMode:"VIDEO",
-  numHands:2
- });
+
+ const base={
+  modelAssetPath:
+  "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task",
+  delegate:"GPU"
+ };
+
+ const poseBase={
+  modelAssetPath:
+  "https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task",
+  delegate:"GPU"
+ };
+
+ try{
+  handAI=await HandLandmarker.createFromOptions(
+   vision,{
+    baseOptions:base,
+    runningMode:"VIDEO",
+    numHands:2
+   }
+  );
+
+  poseAI=await PoseLandmarker.createFromOptions(
+   vision,{
+    baseOptions:poseBase,
+    runningMode:"VIDEO",
+    numPoses:1
+   }
+  );
+ }catch(error){
+  handAI=await HandLandmarker.createFromOptions(
+   vision,{
+    baseOptions:{modelAssetPath:base.modelAssetPath},
+    runningMode:"VIDEO",
+    numHands:2
+   }
+  );
+
+  poseAI=await PoseLandmarker.createFromOptions(
+   vision,{
+    baseOptions:{modelAssetPath:poseBase.modelAssetPath},
+    runningMode:"VIDEO",
+    numPoses:1
+   }
+  );
+ }
 }
 
 window.startCamera=async function(){
  try{
-  if(!landmarker) await loadAI();
+  status.innerText="Membuka kamera...";
 
-  if(stream) stream.getTracks().forEach(t=>t.stop());
+  if(!handAI)await loadAI();
 
-  stream=await navigator.mediaDevices.getUserMedia({
-   audio:false,
-   video:{
-    facingMode:facing,
-    width:{ideal:1280},
-    height:{ideal:720}
-   }
-  });
+  if(stream){
+   stream.getTracks().forEach(t=>t.stop());
+  }
+
+  try{
+   stream=await navigator.mediaDevices.getUserMedia({
+    video:{
+     facingMode:facing,
+     width:{ideal:1280},
+     height:{ideal:720}
+    },
+    audio:true
+   });
+  }catch(e){
+   stream=await navigator.mediaDevices.getUserMedia({
+    video:{facingMode:facing},
+    audio:false
+   });
+  }
 
   video.srcObject=stream;
   await video.play();
 
-  status.innerText="Kamera aktif - Silakan bergaya!";
+  canvas.height=Math.round(
+   W*video.videoHeight/video.videoWidth
+  );
+
+  lastVideoTime=-1;
+  particles=[];
   requestAnimationFrame(draw);
+
+  status.innerText="Kamera aktif! Silakan bergaya.";
  }catch(e){
-  status.innerText="Gagal membuka kamera: "+e.message;
+  status.innerText="Gagal: "+e.message;
  }
 };
 
@@ -132,99 +205,192 @@ window.switchCamera=async function(){
 
 window.setZoom=async function(value){
  if(!stream)return;
- const track=stream.getVideoTracks()[0];
- const capabilities=track.getCapabilities();
 
- if(!capabilities.zoom){
-  status.innerText="Zoom lensa tidak didukung perangkat ini.";
+ const track=stream.getVideoTracks()[0];
+ const cap=track.getCapabilities?.();
+
+ if(!cap || !cap.zoom){
+  status.innerText="Zoom lensa tidak didukung HP ini.";
   return;
  }
 
- const zoom=Math.max(
-  capabilities.zoom.min,
-  Math.min(value,capabilities.zoom.max)
- );
-
  try{
+  const zoom=Math.max(cap.zoom.min,
+   Math.min(value,cap.zoom.max));
+
   await track.applyConstraints({
-   advanced:[{zoom:zoom}]
+   advanced:[{zoom}]
   });
-  currentZoom=value;
-  status.innerText="Zoom: "+value+"x";
+
+  status.innerText="Zoom "+value+"x";
  }catch(e){
   status.innerText="Zoom tidak tersedia.";
  }
 };
 
-function fingerUp(hand,tip,pip){
- return hand[tip].y<hand[pip].y;
+// DETEKSI GESTURE
+
+function up(h,tip,pip){
+ return h[tip].y<h[pip].y;
 }
 
 function detectGesture(hands){
+
  if(hands.length>=2){
   const a=hands[0],b=hands[1];
+
   const close=(p,q)=>
    Math.hypot(p.x-q.x,p.y-q.y)<0.20;
 
-  if(close(a[8],b[8]) && close(a[4],b[4])){
-   return {
-    name:"❤️ HEART REACTION",
-    emoji:"💗",
-    color:"#ff4b91"
-   };
+  if(close(a[8],b[8])&&close(a[4],b[4])){
+   return "HEART";
   }
  }
 
  for(const h of hands){
-  const index=fingerUp(h,8,6);
-  const middle=fingerUp(h,12,10);
-  const ring=fingerUp(h,16,14);
-  const pinky=fingerUp(h,20,18);
-  const thumb=h[4].x>h[3].x;
+  const index=up(h,8,6);
+  const middle=up(h,12,10);
+  const ring=up(h,16,14);
+  const pinky=up(h,20,18);
+  const thumb=h[4].y<h[3].y;
 
-  if(index&&middle&&!ring&&!pinky){
-   return {name:"✌️ PEACE SIGN",emoji:"🎈",color:"#ffda5b"};
-  }
+  if(index&&middle&&!ring&&!pinky)
+   return "PEACE";
 
-  if(thumb&&!index&&!middle&&!ring&&!pinky){
-   return {name:"👍 THUMBS UP",emoji:"🎉",color:"#ffb347"};
-  }
+  if(thumb&&!index&&!middle&&!ring&&!pinky)
+   return "THUMBS";
 
-  if(index&&pinky&&!middle&&!ring){
-   return {name:"🤘 ROCK SIGN",emoji:"🎆",color:"#b98cff"};
-  }
+  if(index&&pinky&&!middle&&!ring)
+   return "ROCK";
  }
- return null;
+
+ return "";
 }
 
-function createParticles(emoji){
- for(let i=0;i<35;i++){
+// POSISI EFEK MENGIKUTI TUBUH
+
+function getBodyAnchor(pose,hands){
+
+ if(pose && pose.length>0){
+  const p=pose[0];
+
+  const nose=p[0];
+  const left=p[11];
+  const right=p[12];
+  const hipL=p[23];
+  const hipR=p[24];
+
+  const shoulderX=(left.x+right.x)/2;
+  const shoulderY=(left.y+right.y)/2;
+
+  const hipX=(hipL.x+hipR.x)/2;
+  const hipY=(hipL.y+hipR.y)/2;
+
+  let x=(nose.x+shoulderX+hipX)/3;
+  let y=(nose.y+shoulderY+hipY)/3;
+
+  if(facing==="user")x=1-x;
+
+  return {
+   x:x*canvas.width,
+   y:y*canvas.height,
+   width:Math.max(
+    100,
+    Math.abs(left.x-right.x)*canvas.width*2.2
+   ),
+   height:Math.max(
+    150,
+    Math.abs(hipY-nose.y)*canvas.height*1.5
+   )
+  };
+ }
+
+ if(hands.length){
+  const h=hands[0][0];
+  let x=h.x;
+  if(facing==="user")x=1-x;
+
+  return {
+   x:x*canvas.width,
+   y:h.y*canvas.height,
+   width:220,
+   height:300
+  };
+ }
+
+ return {
+  x:canvas.width/2,
+  y:canvas.height/2,
+  width:200,
+  height:300
+ };
+}
+
+// ANIMASI
+
+const effects={
+ HEART:{name:"❤️ HEART REACTION",emoji:"💗"},
+ PEACE:{name:"✌️ PEACE SIGN",emoji:"🎈"},
+ THUMBS:{name:"👍 THUMBS UP",emoji:"🎉"},
+ ROCK:{name:"🤘 ROCK SIGN",emoji:"✨"}
+};
+
+function createEffect(type,body){
+
+ const config=effects[type];
+ if(!config)return;
+
+ const amount=type==="ROCK"?55:35;
+
+ for(let i=0;i<amount;i++){
+  const spreadX=body.width*0.8;
+  const spreadY=body.height*0.8;
+
   particles.push({
-   x:Math.random()*canvas.width,
-   y:canvas.height+Math.random()*150,
-   speed:1+Math.random()*4,
-   size:20+Math.random()*35,
-   emoji:emoji,
-   life:180
+   x:body.x+(Math.random()-.5)*spreadX,
+   y:body.y+(Math.random()-.5)*spreadY,
+   vx:(Math.random()-.5)*4,
+   vy:-1-Math.random()*4,
+   size:20+Math.random()*32,
+   emoji:config.emoji,
+   life:150+Math.random()*100,
+   rotation:Math.random()*6,
+   spin:(Math.random()-.5)*.08
   });
  }
+
+ effect.innerText=config.name;
+ effect.style.color="#ffdc88";
 }
 
-function drawParticles(){
+function drawEffects(){
  particles=particles.filter(p=>p.life>0);
 
  for(const p of particles){
-  ctx.font=p.size+"px Arial";
+  ctx.save();
+
+  ctx.translate(p.x,p.y);
+  ctx.rotate(p.rotation);
   ctx.globalAlpha=Math.min(1,p.life/35);
-  ctx.fillText(p.emoji,p.x,p.y);
-  p.y-=p.speed;
+  ctx.font=p.size+"px Arial";
+  ctx.textAlign="center";
+  ctx.fillText(p.emoji,0,0);
+
+  ctx.restore();
+
+  p.x+=p.vx;
+  p.y+=p.vy;
+  p.vy+=.018;
+  p.rotation+=p.spin;
   p.life--;
  }
+
  ctx.globalAlpha=1;
 }
 
 function draw(){
- if(!stream || video.readyState<2)return;
+
+ if(!stream||video.readyState<2)return;
 
  ctx.save();
 
@@ -236,70 +402,116 @@ function draw(){
  ctx.drawImage(video,0,0,canvas.width,canvas.height);
  ctx.restore();
 
- if(landmarker){
-  const result=landmarker.detectForVideo(video,performance.now());
-  const hands=result.landmarks||[];
-  const gesture=detectGesture(hands);
+ // AI hanya memproses frame video baru
+ if(!frameBusy && video.currentTime!==lastVideoTime){
+  frameBusy=true;
+  lastVideoTime=video.currentTime;
 
-  if(gesture){
-   effect.innerText=gesture.name;
-   effect.style.color=gesture.color;
+  try{
+   const now=performance.now();
 
-   if(Date.now()-lastEffect>1800){
-    createParticles(gesture.emoji);
-    lastEffect=Date.now();
+   const hands=handAI.detectForVideo(video,now).landmarks||[];
+   const pose=poseAI.detectForVideo(video,now).landmarks||[];
+
+   const gesture=detectGesture(hands);
+   const body=getBodyAnchor(pose,hands);
+
+   if(gesture){
+    if(gesture!==currentGesture ||
+       Date.now()-lastTrigger>3500){
+
+     createEffect(gesture,body);
+     currentGesture=gesture;
+     lastTrigger=Date.now();
+    }
+   }else{
+    currentGesture="";
    }
-  }else{
-   effect.innerText="✨ Gesture Camera";
-   effect.style.color="white";
+
+   if(!gesture && !particles.length){
+    effect.innerText="✨ AI GESTURE CAMERA";
+    effect.style.color="white";
+   }
+
+  }catch(e){
+   console.log(e);
   }
+
+  frameBusy=false;
  }
 
- drawParticles();
+ drawEffects();
  requestAnimationFrame(draw);
 }
 
+// FOTO
+
 window.takePhoto=function(){
- const link=document.createElement("a");
- link.download="Jannzypedia-Photo.png";
- link.href=canvas.toDataURL("image/png");
- link.click();
+ if(!stream)return;
+
+ const a=document.createElement("a");
+ a.download="Jannzypedia-Photo.png";
+ a.href=canvas.toDataURL("image/png");
+ a.click();
 };
 
+// VIDEO + AUDIO
+
 window.recordVideo=function(){
- const button=document.getElementById("record");
+
+ if(!stream)return;
 
  if(!recording){
-  chunks=[];
   const videoStream=canvas.captureStream(30);
-  recorder=new MediaRecorder(videoStream);
+
+  stream.getAudioTracks().forEach(track=>{
+   videoStream.addTrack(track);
+  });
+
+  let mime="video/webm";
+
+  if(MediaRecorder.isTypeSupported("video/webm;codecs=vp9")){
+   mime="video/webm;codecs=vp9";
+  }else if(MediaRecorder.isTypeSupported("video/webm;codecs=vp8")){
+   mime="video/webm;codecs=vp8";
+  }
+
+  recorder=new MediaRecorder(videoStream,{mimeType:mime});
+  const chunks=[];
 
   recorder.ondataavailable=e=>{
    if(e.data.size)chunks.push(e.data);
   };
 
   recorder.onstop=()=>{
-   const blob=new Blob(chunks,{type:"video/webm"});
+   const blob=new Blob(chunks,{type:mime});
    const url=URL.createObjectURL(blob);
+
    const a=document.createElement("a");
    a.href=url;
    a.download="Jannzypedia-Video.webm";
    a.click();
+
+   setTimeout(()=>URL.revokeObjectURL(url),60000);
+   videoStream.getTracks().forEach(t=>t.stop());
   };
 
   recorder.start();
   recording=true;
-  button.innerText="⏹ Berhenti";
-  button.classList.add("recording");
-  status.innerText="Sedang merekam...";
+
+  recordButton.innerText="⏹ BERHENTI";
+  recordButton.classList.add("active");
+  status.innerText="Sedang merekam video...";
  }else{
   recorder.stop();
   recording=false;
-  button.innerText="🔴 Rekam";
-  button.classList.remove("recording");
-  status.innerText="Video berhasil diproses.";
+
+  recordButton.innerText="🔴 REKAM";
+  recordButton.classList.remove("active");
+  status.innerText="Menyimpan video...";
  }
 };
+
 </script>
 </body>
 </html>
